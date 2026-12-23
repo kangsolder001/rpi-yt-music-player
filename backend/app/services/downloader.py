@@ -13,6 +13,8 @@ from backend.app.models import PlaylistSong
 
 logger = logging.getLogger(__name__)
 
+MAX_DOWNLOAD_ATTEMPTS = 4
+
 class DownloaderService:
     """Handles downloading and local offline caching of YouTube audio tracks."""
 
@@ -71,23 +73,22 @@ class DownloaderService:
                 "preferredcodec": "m4a",
                 "preferredquality": "160",
             }],
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["android", "web"]
-                }
-            }
         }
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
+        # YouTube randomly hands out URLs that answer 403; a new session gets a new URL.
+        for attempt in range(1, MAX_DOWNLOAD_ATTEMPTS + 1):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([url])
 
-            downloaded_path = self.get_local_file_path(video_id)
-            if downloaded_path:
-                logger.info("Successfully downloaded track %s to %s", video_id, downloaded_path)
-                return downloaded_path
-        except Exception as e:
-            logger.error("Failed downloading track %s: %s", video_id, e)
+                downloaded_path = self.get_local_file_path(video_id)
+                if downloaded_path:
+                    logger.info("Successfully downloaded track %s to %s", video_id, downloaded_path)
+                    return downloaded_path
+            except Exception as e:
+                logger.error("Failed downloading track %s (attempt %d/%d): %s", video_id, attempt, MAX_DOWNLOAD_ATTEMPTS, e)
+                if "403" not in str(e):
+                    break
 
         return None
 

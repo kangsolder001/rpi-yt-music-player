@@ -1,12 +1,19 @@
 import time
 import logging
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Optional, Dict, Tuple
 from concurrent.futures import ThreadPoolExecutor
 import yt_dlp
 
 logger = logging.getLogger(__name__)
+
+# YouTube randomly hands out stream URLs that always answer 403, so each URL is
+# checked before use and a new one is requested when it is rejected.
+MAX_RESOLVE_ATTEMPTS = 4
+PROBE_TIMEOUT = 5  # seconds
 
 
 class StreamResolverService:
@@ -22,23 +29,41 @@ class StreamResolverService:
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="StreamResolver")
         self._pending_prefetches = set()
 
-        ydl_opts = {
+        self._ydl_opts = {
             "format": "bestaudio/best",
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["android"],
-                    "skip": ["webpage", "translated_subs"]
-                }
-            }
         }
+
+    @staticmethod
+    def _is_rejected(stream_url: str) -> bool:
+        """True if YouTube refuses to serve this URL. Network hiccups don't count."""
+        # Must be open-ended like mpv's own request: rejected URLs still serve small ranges.
+        req = urllib.request.Request(stream_url, headers={"Range": "bytes=0-"})
         try:
-            self._ydl = yt_dlp.YoutubeDL(ydl_opts)
+            with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as resp:
+                resp.read(1)
+            return False
+        except urllib.error.HTTPError as e:
+            return e.code in (403, 404, 410)
         except Exception as e:
-            logger.error("Failed to initialize YoutubeDL in StreamResolverService: %s", e)
-            self._ydl = None
+            logger.debug("Stream URL probe inconclusive: %s", e)
+            return False
+
+    def _extract_stream_url(self, video_id: str) -> Optional[str]:
+        """Extract a stream URL with a fresh YoutubeDL session."""
+        with yt_dlp.YoutubeDL(self._ydl_opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        if not info:
+            return None
+        if info.get("url"):
+            return info["url"]
+        # Try from formats if top-level url missing
+        for fmt in reversed(info.get("formats", [])):
+            if fmt.get("url") and (fmt.get("acodec") != "none" or fmt.get("audio_channels")):
+                return fmt["url"]
+        return None
 
     def get_cached_url(self, video_id: str) -> Optional[str]:
         """Return cached stream URL if valid and not expired."""
@@ -63,27 +88,17 @@ class StreamResolverService:
             logger.info("Stream cache HIT for video %s", video_id)
             return cached
 
-        if not self._ydl:
-            return None
-
         t0 = time.time()
         try:
-            url_target = f"https://www.youtube.com/watch?v={video_id}"
-            info = self._ydl.extract_info(url_target, download=False)
-            if not info:
-                return None
-
-            stream_url = info.get("url")
-            if not stream_url:
-                # Try from formats if top-level url missing
-                formats = info.get("formats", [])
-                for fmt in reversed(formats):
-                    if fmt.get("url") and (fmt.get("acodec") != "none" or fmt.get("audio_channels")):
-                        stream_url = fmt["url"]
-                        break
-
-            if not stream_url:
-                logger.warning("No stream URL extracted for %s", video_id)
+            for attempt in range(1, MAX_RESOLVE_ATTEMPTS + 1):
+                stream_url = self._extract_stream_url(video_id)
+                if not stream_url:
+                    logger.warning("No stream URL extracted for %s", video_id)
+                    return None
+                if not self._is_rejected(stream_url):
+                    break
+                logger.warning("Stream URL for %s rejected by YouTube (attempt %d/%d)", video_id, attempt, MAX_RESOLVE_ATTEMPTS)
+            else:
                 return None
 
             # Determine expiry timestamp from googlevideo URL query param 'expire'

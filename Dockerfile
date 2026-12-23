@@ -29,8 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install latest yt-dlp binary for best compatibility with YouTube updates
 RUN curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-    && chmod a+rx /usr/local/bin/yt-dlp \
-    && echo "--extractor-args youtube:player_client=android,web" > /etc/yt-dlp.conf
+    && chmod a+rx /usr/local/bin/yt-dlp
 
 WORKDIR /app
 

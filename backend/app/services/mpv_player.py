@@ -80,7 +80,6 @@ class MPVPlayerService:
             "--audio-format=s16",           # Native 16-bit PCM for bcm2835 headphone DAC
             "--volume=100",                 # Always keep player volume at max; control volume via ALSA
             "--ytdl-format=bestaudio/best",
-            "--ytdl-raw-options=extractor-args=youtube:player_client=android",
             "--cache=yes",
             "--demuxer-max-bytes=32MiB",
             "--demuxer-max-back-bytes=16MiB",
